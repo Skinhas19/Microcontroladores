@@ -33,12 +33,14 @@ uint8_t broadcastAddress[] = {
 
 enum MatchState {
     STATE_LOBBY,
-    STATE_RUNNING
+    STATE_RUNNING,
+    STATE_FINISHED
 };
 
 MatchState matchState = STATE_LOBBY;
 uint32_t minPlayersReachedAt = 0;
 bool minPlayersTimerActive = false;
+const char* finishReason = "";
 
 // =====================================
 // ESTRUTURA DA MENSAGEM
@@ -226,6 +228,18 @@ int countOnlinePlayers(uint32_t now) {
     return onlineCount;
 }
 
+void finishRace(const char* reason) {
+    if (matchState == STATE_FINISHED) {
+        return;
+    }
+    matchState = STATE_FINISHED;
+    clicksPerSecond = 0;
+    clickCount = 0;
+    finishReason = reason;
+    Serial.printf("\n>>> CORRIDA ENCERRADA: %s <<<\n\n", finishReason);
+}
+
+
 // =====================================
 // CALLBACK DE RECEBIMENTO (API ANTIGA)
 // =====================================
@@ -383,7 +397,7 @@ void processReceivedMessages() {
         int idx = findPlayerIndexByMac(item.mac);
 
         if (idx < 0) {
-            if (matchState == STATE_RUNNING) {
+            if (matchState != STATE_LOBBY) {
                 continue;
             }
             idx = registerPlayer(item.mac);
@@ -416,6 +430,9 @@ void processReceivedMessages() {
             clicksPerSecond = 0;
             Serial.println("\n>>> CORRIDA INICIADA! Novos jogadores bloqueados. <<<\n");
         }
+        if (matchState == STATE_RUNNING && item.payload.matchState == STATE_FINISHED) {
+        finishRace("Encerrada na rede por falta do minimo de jogadores");
+        }
     }
 }
 
@@ -439,10 +456,16 @@ void updateMatchState() {
                 localProgress = 0;
                 clickCount = 0;
                 clicksPerSecond = 0;
+                finishReason = "";
                 Serial.println("\n>>> CORRIDA INICIADA! Novos jogadores bloqueados. <<<\n");
             }
         } else {
             minPlayersTimerActive = false;
+        }
+    } else if (matchState == STATE_RUNNING) {
+        // Se um dos jogadores desistir/perder conexao e ficar abaixo do minimo, encerra
+        if (onlineCount < MIN_PLAYERS_TO_START) {
+            finishRace("Menos de 2 jogadores ativos (desistencia / perda de conexao)");
         }
     }
 }
@@ -462,14 +485,25 @@ void printPlayers() {
     int onlineCount = countOnlinePlayers(now);
     int enrolledCount = countEnrolledPlayers();
 
+    const char* stateStr = "AGUARDANDO (LOBBY)";
+    if (matchState == STATE_RUNNING) {
+        stateStr = "CORRIDA EM ANDAMENTO";
+    } else if (matchState == STATE_FINISHED) {
+        stateStr = "ENCERRADA";
+    }
+
     Serial.println("\n===============================");
     Serial.printf(
         "Estado: %s | Inscritos: %d | Online: %d (min: %d)\n",
-        matchState == STATE_LOBBY ? "AGUARDANDO (LOBBY)" : "CORRIDA EM ANDAMENTO",
+        stateStr,
         enrolledCount,
         onlineCount,
         MIN_PLAYERS_TO_START
     );
+
+    if (matchState == STATE_FINISHED && finishReason[0] != '\0') {
+        Serial.printf("Motivo: %s\n", finishReason);
+    }
 
     for (int i = 0; i < playerCount; i++) {
         PlayerSlot &p = players[i];
