@@ -46,7 +46,7 @@ bool minPlayersTimerActive = false;
 
 typedef struct __attribute__((packed)) {
     uint8_t mac[6];
-    uint8_t matchState;
+    uint8_t matchState;      // MatchState
     uint16_t sequence;
     uint32_t progress;
     uint16_t clicksPerSecond;
@@ -59,6 +59,7 @@ struct RxPacket {
 
 struct PlayerSlot {
     bool activeSlot;
+    bool withdrawn;        // Computado por perda de conexao durante a corrida
     uint8_t slotNumber;
     uint8_t mac[6];
     uint32_t progress;
@@ -101,7 +102,7 @@ uint32_t lastDebounceTime = 0;
 QueueHandle_t rxQueue;
 
 // =====================================
-// FUNCOES AUXILIARES
+// FUNCOES AUXILIARES (RF04, RF05, RF06)
 // =====================================
 
 bool macEquals(const uint8_t *a, const uint8_t *b) {
@@ -117,6 +118,13 @@ int findPlayerIndexByMac(const uint8_t *mac) {
     return -1;
 }
 
+void rebuildSlotNumbers() {
+    for (int i = 0; i < playerCount; i++) {
+        players[i].slotNumber = i + 1;
+    }
+    localSlotIndex = findPlayerIndexByMac(localMac);
+}
+
 int registerPlayer(const uint8_t *mac) {
     if (matchState != STATE_LOBBY) {
         return -1;
@@ -128,6 +136,7 @@ int registerPlayer(const uint8_t *mac) {
 
     int idx = playerCount++;
     players[idx].activeSlot = true;
+    players[idx].withdrawn = false;
     players[idx].slotNumber = idx + 1;
     memcpy(players[idx].mac, mac, 6);
     players[idx].progress = 0;
@@ -137,7 +146,7 @@ int registerPlayer(const uint8_t *mac) {
     players[idx].online = true;
 
     Serial.printf(
-        "Novo jogador descoberto -> Jogador %d (%02X:%02X:%02X:%02X:%02X:%02X)\n",
+        "Novo jogador registrado -> Jogador %d (%02X:%02X:%02X:%02X:%02X:%02X)\n",
         players[idx].slotNumber,
         mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]
     );
@@ -145,11 +154,72 @@ int registerPlayer(const uint8_t *mac) {
     return idx;
 }
 
+// RF05: quantidade de participantes inscritos na partida
+int countEnrolledPlayers() {
+    int enrolled = 0;
+    for (int i = 0; i < playerCount; i++) {
+        if (players[i].activeSlot && !players[i].withdrawn) {
+            enrolled++;
+        }
+    }
+    return enrolled;
+}
+
+// RF06: avalia perda de conexao pelo TIMEOUT_PLAYER
+void evaluateConnectionTimeouts(uint32_t now) {
+    int i = 0;
+    while (i < playerCount) {
+        PlayerSlot &p = players[i];
+
+        if (!p.activeSlot || p.withdrawn) {
+            p.online = false;
+            i++;
+            continue;
+        }
+
+        bool timedOut = (now - p.lastSeen) > TIMEOUT_PLAYER;
+
+        if (!timedOut) {
+            p.online = true;
+            i++;
+            continue;
+        }
+
+        // Perda de conexao detectada
+        p.online = false;
+        p.clicksPerSecond = 0;
+
+        if (matchState == STATE_LOBBY) {
+            Serial.printf(
+                "Desistencia por perda de conexao no LOBBY -> Jogador %d (%02X:%02X:%02X:%02X:%02X:%02X)\n",
+                p.slotNumber,
+                p.mac[0], p.mac[1], p.mac[2], p.mac[3], p.mac[4], p.mac[5]
+            );
+
+            for (int j = i; j < playerCount - 1; j++) {
+                players[j] = players[j + 1];
+            }
+            playerCount--;
+            memset(&players[playerCount], 0, sizeof(PlayerSlot));
+            rebuildSlotNumbers();
+        } else {
+            // Durante a corrida: marca como desistente por perda de conexao
+            p.withdrawn = true;
+            Serial.printf(
+                "Desistencia por perda de conexao na CORRIDA -> Jogador %d (%02X:%02X:%02X:%02X:%02X:%02X)\n",
+                p.slotNumber,
+                p.mac[0], p.mac[1], p.mac[2], p.mac[3], p.mac[4], p.mac[5]
+            );
+            i++;
+        }
+    }
+}
+
 int countOnlinePlayers(uint32_t now) {
+    evaluateConnectionTimeouts(now);
     int onlineCount = 0;
     for (int i = 0; i < playerCount; i++) {
-        players[i].online = (now - players[i].lastSeen) <= TIMEOUT_PLAYER;
-        if (players[i].online) {
+        if (players[i].activeSlot && !players[i].withdrawn && players[i].online) {
             onlineCount++;
         }
     }
@@ -221,7 +291,7 @@ void setupESPNow() {
 }
 
 // =====================================
-// LEITURA DO BOTAO
+// LEITURA DO BOTAO E COMANDOS
 // =====================================
 
 void updateButton() {
@@ -270,6 +340,8 @@ void sendPlayerUpdate() {
         return;
     }
 
+    lastSend = now;
+
     PlayerUpdate packet;
     memcpy(packet.mac, localMac, 6);
     packet.matchState = (uint8_t)matchState;
@@ -287,16 +359,16 @@ void sendPlayerUpdate() {
         Serial.println("Falha ao enviar mensagem");
     }
 
-    if (localSlotIndex >= 0) {
+    if (localSlotIndex >= 0 && localSlotIndex < playerCount) {
         PlayerSlot &self = players[localSlotIndex];
-        self.progress = localProgress;
-        self.clicksPerSecond = clicksPerSecond;
-        self.sequence = packet.sequence;
-        self.lastSeen = now;
-        self.online = true;
+        if (!self.withdrawn) {
+            self.progress = localProgress;
+            self.clicksPerSecond = clicksPerSecond;
+            self.sequence = packet.sequence;
+            self.lastSeen = now;
+            self.online = true;
+        }
     }
-
-    lastSend = now;
 }
 
 // =====================================
@@ -321,6 +393,9 @@ void processReceivedMessages() {
         }
 
         PlayerSlot &player = players[idx];
+        if (player.withdrawn) {
+            continue;
+        }
 
         if (player.sequence > 0 &&
             (int16_t)(item.payload.sequence - player.sequence) <= 0 &&
@@ -385,24 +460,27 @@ void printPlayers() {
     }
 
     int onlineCount = countOnlinePlayers(now);
+    int enrolledCount = countEnrolledPlayers();
 
     Serial.println("\n===============================");
     Serial.printf(
-        "Estado: %s | Jogadores ativos: %d (min: %d)\n",
+        "Estado: %s | Inscritos: %d | Online: %d (min: %d)\n",
         matchState == STATE_LOBBY ? "AGUARDANDO (LOBBY)" : "CORRIDA EM ANDAMENTO",
+        enrolledCount,
         onlineCount,
         MIN_PLAYERS_TO_START
     );
 
     for (int i = 0; i < playerCount; i++) {
         PlayerSlot &p = players[i];
+        const char *statusStr = p.withdrawn ? "DESISTIU (CONEXAO)" : (p.online ? "ONLINE" : "OFFLINE");
         Serial.printf(
             "Jogador %d [%02X:%02X] | Progresso: %lu | Vel: %u/s | %s\n",
             p.slotNumber,
             p.mac[4], p.mac[5],
             (unsigned long)p.progress,
             p.clicksPerSecond,
-            p.online ? "ONLINE" : "OFFLINE"
+            statusStr
         );
     }
 
