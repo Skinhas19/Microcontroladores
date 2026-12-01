@@ -37,6 +37,7 @@ enum MatchState {
     STATE_FINISHED
 };
 
+bool finalResultPrinted = false;
 MatchState matchState = STATE_LOBBY;
 uint32_t minPlayersReachedAt = 0;
 bool minPlayersTimerActive = false;
@@ -228,6 +229,59 @@ int countOnlinePlayers(uint32_t now) {
     return onlineCount;
 }
 
+void printWinnerOnce() {
+    if (finalResultPrinted) {
+        return;
+    }
+    finalResultPrinted = true;
+
+    int winnerIdx = -1;
+    uint32_t bestProgress = 0;
+
+    // Primeiro busca entre os jogadores que NAO desistiram
+    for (int i = 0; i < playerCount; i++) {
+        if (!players[i].activeSlot || players[i].withdrawn) {
+            continue;
+        }
+        if (winnerIdx < 0 || players[i].progress > bestProgress) {
+            bestProgress = players[i].progress;
+            winnerIdx = i;
+        }
+    }
+
+    // Fallback: caso todos tenham desistido, pega o maior progresso geral
+    if (winnerIdx < 0) {
+        for (int i = 0; i < playerCount; i++) {
+            if (!players[i].activeSlot) {
+                continue;
+            }
+            if (winnerIdx < 0 || players[i].progress > bestProgress) {
+                bestProgress = players[i].progress;
+                winnerIdx = i;
+            }
+        }
+    }
+
+    Serial.println("\n=========================================");
+    Serial.println("           CORRIDA ENCERRADA!            ");
+    if (finishReason[0] != '\0') {
+        Serial.printf("Motivo: %s\n", finishReason);
+    }
+
+    if (winnerIdx >= 0) {
+        PlayerSlot &w = players[winnerIdx];
+        Serial.printf(
+            "VENCEDOR: Jogador %d [%02X:%02X] com %lu pontos!\n",
+            w.slotNumber,
+            w.mac[4], w.mac[5],
+            (unsigned long)w.progress
+        );
+    } else {
+        Serial.println("VENCEDOR: Nenhum participante ativo.");
+    }
+    Serial.println("=========================================\n");
+}
+
 void finishRace(const char* reason) {
     if (matchState == STATE_FINISHED) {
         return;
@@ -236,7 +290,8 @@ void finishRace(const char* reason) {
     clicksPerSecond = 0;
     clickCount = 0;
     finishReason = reason;
-    Serial.printf("\n>>> CORRIDA ENCERRADA: %s <<<\n\n", finishReason);
+
+    printWinnerOnce();
 }
 
 
@@ -426,6 +481,7 @@ void processReceivedMessages() {
         if (matchState == STATE_LOBBY && item.payload.matchState == STATE_RUNNING) {
             matchState = STATE_RUNNING;
             localProgress = 0;
+            finalResultPrinted = false;
             clickCount = 0;
             clicksPerSecond = 0;
             Serial.println("\n>>> CORRIDA INICIADA! Novos jogadores bloqueados. <<<\n");
@@ -453,6 +509,7 @@ void updateMatchState() {
 
             if ((now - minPlayersReachedAt) >= LOBBY_WAIT_MS) {
                 matchState = STATE_RUNNING;
+                finalResultPrinted = false;
                 localProgress = 0;
                 clickCount = 0;
                 clicksPerSecond = 0;
@@ -475,6 +532,11 @@ void updateMatchState() {
 // =====================================
 
 void printPlayers() {
+    // Para de imprimir em loop assim que a corrida encerrar
+    if (matchState == STATE_FINISHED) {
+        return;
+    }
+
     static uint32_t lastPrint = 0;
     uint32_t now = millis();
 
