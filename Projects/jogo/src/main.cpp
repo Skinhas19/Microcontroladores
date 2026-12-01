@@ -239,7 +239,7 @@ void printWinnerOnce() {
     uint32_t bestProgress = 0;
     bool reachedFinishLine = false;
 
-    // 1. Primeiro busca entre os jogadores que NAO desistiram, priorizando quem cruzou a linha de chegada (200)
+    // 1. Primeiro busca entre os jogadores que NAO desistiram, priorizando quem cruzou a linha de chegada
     for (int i = 0; i < playerCount; i++) {
         if (!players[i].activeSlot || players[i].withdrawn) {
             continue;
@@ -283,6 +283,18 @@ void printWinnerOnce() {
                 bestProgress = players[i].progress;
             }
         }
+    }
+
+    if (winnerIdx >= 0) {
+        PlayerSlot &w = players[winnerIdx];
+        Serial.printf(
+            "UI|WINNER|%d|%02X:%02X|%lu|%d|%s\n",
+            w.slotNumber,
+            w.mac[4], w.mac[5],
+            (unsigned long)w.progress,
+            FINISH_LINE,
+            finishReason
+        );
     }
 
     Serial.println("\n=========================================");
@@ -571,7 +583,7 @@ void updateMatchState() {
 // MONITORAMENTO DOS JOGADORES
 // =====================================
 
-void printPlayers() {
+/*void printPlayers() {
     // Para de imprimir em loop assim que a corrida encerrar
     if (matchState == STATE_FINISHED) {
         return;
@@ -623,6 +635,48 @@ void printPlayers() {
     Serial.println("===============================\n");
     lastPrint = now;
 }
+*/
+
+void printStructuredUI() {
+    if (matchState == STATE_FINISHED) {
+        return;
+    }
+
+    static uint32_t lastPrint = 0;
+    uint32_t now = millis();
+
+    if (now - lastPrint < 250) {
+        return;
+    }
+    lastPrint = now;
+
+    int onlineCount = countOnlinePlayers(now);
+    int enrolledCount = countEnrolledPlayers();
+
+    const char* stateCode = (matchState == STATE_LOBBY) ? "LOBBY" : "RUNNING";
+
+    Serial.printf(
+        "UI|STATE|%s|ENROLLED|%d|ONLINE|%d|MIN|%d|GOAL|%d\n",
+        stateCode,
+        enrolledCount,
+        onlineCount,
+        MIN_PLAYERS_TO_START,
+        FINISH_LINE
+    );
+
+    for (int i = 0; i < playerCount; i++) {
+        PlayerSlot &p = players[i];
+        const char* statusCode = p.withdrawn ? "WITHDRAWN" : (p.online ? "ONLINE" : "OFFLINE");
+        Serial.printf(
+            "UI|PLAYER|%d|%02X:%02X|%lu|%u|%s\n",
+            p.slotNumber,
+            p.mac[4], p.mac[5],
+            (unsigned long)p.progress,
+            p.clicksPerSecond,
+            statusCode
+        );
+    }
+}
 
 // =====================================
 // SETUP
@@ -651,5 +705,6 @@ void loop() {
     processReceivedMessages();
     updateMatchState();
     sendPlayerUpdate();
-    printPlayers();
+    printStructuredUI();
+    //printPlayers();
 }
