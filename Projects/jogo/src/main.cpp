@@ -12,7 +12,7 @@
 
 #define MAX_PLAYERS 8
 #define MIN_PLAYERS_TO_START 2
-
+#define FINISH_LINE 200
 #define BUTTON_PIN 0
 #define ESPNOW_CHANNEL 1
 
@@ -237,27 +237,50 @@ void printWinnerOnce() {
 
     int winnerIdx = -1;
     uint32_t bestProgress = 0;
+    bool reachedFinishLine = false;
 
-    // Primeiro busca entre os jogadores que NAO desistiram
+    // 1. Primeiro busca entre os jogadores que NAO desistiram, priorizando quem cruzou a linha de chegada (200)
     for (int i = 0; i < playerCount; i++) {
         if (!players[i].activeSlot || players[i].withdrawn) {
             continue;
         }
-        if (winnerIdx < 0 || players[i].progress > bestProgress) {
-            bestProgress = players[i].progress;
+
+        bool playerReached = (players[i].progress >= FINISH_LINE);
+
+        if (winnerIdx < 0) {
             winnerIdx = i;
+            bestProgress = players[i].progress;
+            reachedFinishLine = playerReached;
+        } else if (playerReached && !reachedFinishLine) {
+            winnerIdx = i;
+            bestProgress = players[i].progress;
+            reachedFinishLine = true;
+        } else if (playerReached == reachedFinishLine && players[i].progress > bestProgress) {
+            winnerIdx = i;
+            bestProgress = players[i].progress;
         }
     }
 
-    // Fallback: caso todos tenham desistido, pega o maior progresso geral
+    // 2. Fallback: caso todos tenham desistido, avalia todos os slots ativos
     if (winnerIdx < 0) {
         for (int i = 0; i < playerCount; i++) {
             if (!players[i].activeSlot) {
                 continue;
             }
-            if (winnerIdx < 0 || players[i].progress > bestProgress) {
-                bestProgress = players[i].progress;
+
+            bool playerReached = (players[i].progress >= FINISH_LINE);
+
+            if (winnerIdx < 0) {
                 winnerIdx = i;
+                bestProgress = players[i].progress;
+                reachedFinishLine = playerReached;
+            } else if (playerReached && !reachedFinishLine) {
+                winnerIdx = i;
+                bestProgress = players[i].progress;
+                reachedFinishLine = true;
+            } else if (playerReached == reachedFinishLine && players[i].progress > bestProgress) {
+                winnerIdx = i;
+                bestProgress = players[i].progress;
             }
         }
     }
@@ -270,12 +293,23 @@ void printWinnerOnce() {
 
     if (winnerIdx >= 0) {
         PlayerSlot &w = players[winnerIdx];
-        Serial.printf(
-            "VENCEDOR: Jogador %d [%02X:%02X] com %lu pontos!\n",
-            w.slotNumber,
-            w.mac[4], w.mac[5],
-            (unsigned long)w.progress
-        );
+        if (w.progress >= FINISH_LINE) {
+            Serial.printf(
+                "VENCEDOR (CHEGADA): Jogador %d [%02X:%02X] com %lu/%d pontos!\n",
+                w.slotNumber,
+                w.mac[4], w.mac[5],
+                (unsigned long)w.progress,
+                FINISH_LINE
+            );
+        } else {
+            Serial.printf(
+                "VENCEDOR (MAIOR PONTUACAO): Jogador %d [%02X:%02X] com %lu/%d pontos!\n",
+                w.slotNumber,
+                w.mac[4], w.mac[5],
+                (unsigned long)w.progress,
+                FINISH_LINE
+            );
+        }
     } else {
         Serial.println("VENCEDOR: Nenhum participante ativo.");
     }
@@ -299,11 +333,7 @@ void finishRace(const char* reason) {
 // CALLBACK DE RECEBIMENTO (API ANTIGA)
 // =====================================
 
-void onDataReceive(
-    const uint8_t *mac_addr,
-    const uint8_t *data,
-    int len
-) {
+void onDataReceive(const uint8_t *mac_addr,const uint8_t *data,int len) {
     if (mac_addr == nullptr || data == nullptr || len != sizeof(PlayerUpdate)) {
         return;
     }
@@ -366,7 +396,7 @@ void setupESPNow() {
 void updateButton() {
     uint32_t now = millis();
     int reading = digitalRead(BUTTON_PIN);
-
+    
     if (reading != lastRawState) {
         lastDebounceTime = now;
         lastRawState = reading;
@@ -376,7 +406,7 @@ void updateButton() {
         if (reading != stableButtonState) {
             stableButtonState = reading;
 
-            if (stableButtonState == LOW && matchState == STATE_RUNNING) {
+            if (stableButtonState == LOW && matchState == STATE_RUNNING && localProgress < FINISH_LINE) {
                 localProgress++;
                 clickCount++;
             }
@@ -496,7 +526,7 @@ void processReceivedMessages() {
 // CONTROLE DE INICIO DA CORRIDA
 // =====================================
 
-void updateMatchState() {
+void updateMatchState() {   
     uint32_t now = millis();
     int onlineCount = countOnlinePlayers(now);
 
@@ -520,8 +550,18 @@ void updateMatchState() {
             minPlayersTimerActive = false;
         }
     } else if (matchState == STATE_RUNNING) {
-        // Se um dos jogadores desistir/perder conexao e ficar abaixo do minimo, encerra
-        if (onlineCount < MIN_PLAYERS_TO_START) {
+        // 1. Verifica se algum participante ativo atingiu a linha de chegada (200 pontos)
+        for (int i = 0; i < playerCount; i++) {
+            if (players[i].activeSlot &&
+                !players[i].withdrawn &&
+                players[i].progress >= FINISH_LINE) {
+                finishRace("Linha de chegada alcancada (200 pontos)");
+                break;
+            }
+        }
+
+        // 2. Se ainda nao encerrou, verifica se caiu abaixo do minimo de jogadores ativos
+        if (matchState == STATE_RUNNING && onlineCount < MIN_PLAYERS_TO_START) {
             finishRace("Menos de 2 jogadores ativos (desistencia / perda de conexao)");
         }
     }
