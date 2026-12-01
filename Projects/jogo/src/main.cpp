@@ -580,7 +580,7 @@ void printPlayers() {
     static uint32_t lastPrint = 0;
     uint32_t now = millis();
 
-    if (now - lastPrint < 1000) {
+    if (now - lastPrint < 3000) {
         return;
     }
 
