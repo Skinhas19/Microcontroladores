@@ -60,7 +60,13 @@ def serial_reader_thread(port: str, baud: int, shared: SharedState):
 
                     with shared.lock:
                         if kind == "STATE" and len(parts) >= 11:
-                            shared.state = parts[2]
+                            new_state = parts[2]
+                            if new_state == "LOBBY":
+                                shared.winner = None
+                                if shared.state == "FINISHED":
+                                    shared.players.clear()
+
+                            shared.state = new_state
                             shared.enrolled = int(parts[4])
                             shared.online = int(parts[6])
                             shared.min_players = int(parts[8])

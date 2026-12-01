@@ -21,6 +21,7 @@
 #define DEBOUNCE_TIME 30
 #define TIMEOUT_PLAYER 3000
 #define LOBBY_WAIT_MS 3000
+#define FINISHED_RESET_MS 6000 // Tempo exibindo o vencedor antes de voltar ao LOBBY (6s)
 
 uint8_t broadcastAddress[] = {
     0xFF, 0xFF, 0xFF,
@@ -37,23 +38,25 @@ enum MatchState {
     STATE_FINISHED
 };
 
+uint32_t lobbyReadyStartTime = 0;
 bool finalResultPrinted = false;
 MatchState matchState = STATE_LOBBY;
 uint32_t minPlayersReachedAt = 0;
 bool minPlayersTimerActive = false;
 const char* finishReason = "";
+uint32_t finishedAt = 0;
 
 // =====================================
 // ESTRUTURA DA MENSAGEM
 // =====================================
 
-//pacote enviado via esp-now
+// Pacote enviado via ESP-NOW
 typedef struct __attribute__((packed)) {
-    uint8_t mac[6];//end da placa q enviou
-    uint8_t matchState;      // MatchState individual do jogador 
-    uint16_t sequence;//contador de mensagens enviadas para ordenamento
-    uint32_t progress;//pontuaçao atual da placa
-    uint16_t clicksPerSecond;//velocidade de clicks da placa
+    uint8_t mac[6];           // Endereco MAC da placa que enviou
+    uint8_t matchState;       // MatchState individual do jogador
+    uint16_t sequence;        // Contador de mensagens enviadas para ordenamento
+    uint32_t progress;        // Pontuacao atual da placa
+    uint16_t clicksPerSecond; // Velocidade de cliques da placa
 } PlayerUpdate;
 
 struct RxPacket {
@@ -63,7 +66,7 @@ struct RxPacket {
 
 struct PlayerSlot {
     bool activeSlot;
-    bool withdrawn;        // Computado por perda de conexao durante a corrida
+    bool withdrawn;         // Computado por perda de conexao durante a corrida
     uint8_t slotNumber;
     uint8_t mac[6];
     uint32_t progress;
@@ -104,6 +107,13 @@ uint32_t lastDebounceTime = 0;
 // =====================================
 
 QueueHandle_t rxQueue;
+
+// =====================================
+// PROTOTIPOS
+// =====================================
+
+void sendPlayerUpdate();
+void resetMatchToLobby();
 
 // =====================================
 // FUNCOES AUXILIARES (RF04, RF05, RF06)
@@ -334,6 +344,7 @@ void finishRace(const char* reason) {
         return;
     }
     matchState = STATE_FINISHED;
+    finishedAt = millis();
     clicksPerSecond = 0;
     clickCount = 0;
     finishReason = reason;
@@ -341,12 +352,11 @@ void finishRace(const char* reason) {
     printWinnerOnce();
 }
 
-
 // =====================================
 // CALLBACK DE RECEBIMENTO (API ANTIGA)
 // =====================================
 
-void onDataReceive(const uint8_t *mac_addr,const uint8_t *data,int len) {
+void onDataReceive(const uint8_t *mac_addr, const uint8_t *data, int len) {
     if (mac_addr == nullptr || data == nullptr || len != sizeof(PlayerUpdate)) {
         return;
     }
@@ -409,7 +419,7 @@ void setupESPNow() {
 void updateButton() {
     uint32_t now = millis();
     int reading = digitalRead(BUTTON_PIN);
-    
+
     if (reading != lastRawState) {
         lastDebounceTime = now;
         lastRawState = reading;
@@ -483,6 +493,30 @@ void sendPlayerUpdate() {
     }
 }
 
+void resetMatchToLobby() {
+    matchState = STATE_LOBBY;
+    finalResultPrinted = false;
+    finishReason = "";
+    finishedAt = 0;
+
+    localProgress = 0;
+    clickCount = 0;
+    clicksPerSecond = 0;
+    minPlayersTimerActive = false;
+    lobbyReadyStartTime = 0;
+    lastSend = 0; // Forca envio imediato do novo estado LOBBY
+
+    for (int i = 0; i < MAX_PLAYERS; i++) {
+        players[i] = {};
+    }
+    playerCount = 0;
+    localSlotIndex = registerPlayer(localMac);
+
+    sendPlayerUpdate();
+
+    Serial.println("\n[INFO] Nova partida iniciada! Voltando para o LOBBY...\n");
+}
+
 // =====================================
 // PROCESSAMENTO DAS MENSAGENS
 // =====================================
@@ -492,6 +526,20 @@ void processReceivedMessages() {
     uint32_t now = millis();
 
     while (xQueueReceive(rxQueue, &item, 0) == pdTRUE) {
+        now = millis();
+
+        if (matchState == STATE_LOBBY && item.payload.matchState == STATE_FINISHED) {
+            continue;
+        }
+
+        if (matchState == STATE_FINISHED &&
+            item.payload.matchState == STATE_LOBBY &&
+            item.payload.progress == 0 &&
+            (now - finishedAt > 1000)) {
+            resetMatchToLobby();
+            continue;
+        }
+
         int idx = findPlayerIndexByMac(item.mac);
 
         if (idx < 0) {
@@ -509,7 +557,10 @@ void processReceivedMessages() {
             continue;
         }
 
-        if (player.sequence > 0 &&
+        bool isFreshLobbyReset = (item.payload.matchState == STATE_LOBBY && item.payload.progress == 0);
+
+        if (!isFreshLobbyReset &&
+            player.sequence > 0 &&
             (int16_t)(item.payload.sequence - player.sequence) <= 0 &&
             player.online) {
             continue;
@@ -528,19 +579,29 @@ void processReceivedMessages() {
             clickCount = 0;
             clicksPerSecond = 0;
             Serial.println("\n>>> CORRIDA INICIADA! Novos jogadores bloqueados. <<<\n");
-        }
-        if (matchState == STATE_RUNNING && item.payload.matchState == STATE_FINISHED) {
-        finishRace("Encerrada na rede por falta do minimo de jogadores");
+        } else if (matchState == STATE_RUNNING && item.payload.matchState == STATE_FINISHED) {
+            finishRace("Encerrada na rede");
         }
     }
 }
 
 // =====================================
-// CONTROLE DE INICIO DA CORRIDA
+// CONTROLE DE ESTADO DA CORRIDA
 // =====================================
 
-void updateMatchState() {   
+void updateMatchState() {
     uint32_t now = millis();
+
+    if (matchState == STATE_FINISHED) {
+        if (finishedAt == 0) {
+            finishedAt = now;
+        }
+        if ((now - finishedAt) >= FINISHED_RESET_MS) {
+            resetMatchToLobby();
+        }
+        return;
+    }
+
     int onlineCount = countOnlinePlayers(now);
 
     if (matchState == STATE_LOBBY) {
