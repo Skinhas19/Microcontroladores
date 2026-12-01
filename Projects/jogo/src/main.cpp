@@ -47,12 +47,13 @@ const char* finishReason = "";
 // ESTRUTURA DA MENSAGEM
 // =====================================
 
+//pacote enviado via esp-now
 typedef struct __attribute__((packed)) {
-    uint8_t mac[6];
-    uint8_t matchState;      // MatchState
-    uint16_t sequence;
-    uint32_t progress;
-    uint16_t clicksPerSecond;
+    uint8_t mac[6];//end da placa q enviou
+    uint8_t matchState;      // MatchState individual do jogador 
+    uint16_t sequence;//contador de mensagens enviadas para ordenamento
+    uint32_t progress;//pontuaçao atual da placa
+    uint16_t clicksPerSecond;//velocidade de clicks da placa
 } PlayerUpdate;
 
 struct RxPacket {
@@ -583,60 +584,6 @@ void updateMatchState() {
 // MONITORAMENTO DOS JOGADORES
 // =====================================
 
-/*void printPlayers() {
-    // Para de imprimir em loop assim que a corrida encerrar
-    if (matchState == STATE_FINISHED) {
-        return;
-    }
-
-    static uint32_t lastPrint = 0;
-    uint32_t now = millis();
-
-    if (now - lastPrint < 3000) {
-        return;
-    }
-
-    int onlineCount = countOnlinePlayers(now);
-    int enrolledCount = countEnrolledPlayers();
-
-    const char* stateStr = "AGUARDANDO (LOBBY)";
-    if (matchState == STATE_RUNNING) {
-        stateStr = "CORRIDA EM ANDAMENTO";
-    } else if (matchState == STATE_FINISHED) {
-        stateStr = "ENCERRADA";
-    }
-
-    Serial.println("\n===============================");
-    Serial.printf(
-        "Estado: %s | Inscritos: %d | Online: %d (min: %d)\n",
-        stateStr,
-        enrolledCount,
-        onlineCount,
-        MIN_PLAYERS_TO_START
-    );
-
-    if (matchState == STATE_FINISHED && finishReason[0] != '\0') {
-        Serial.printf("Motivo: %s\n", finishReason);
-    }
-
-    for (int i = 0; i < playerCount; i++) {
-        PlayerSlot &p = players[i];
-        const char *statusStr = p.withdrawn ? "DESISTIU (CONEXAO)" : (p.online ? "ONLINE" : "OFFLINE");
-        Serial.printf(
-            "Jogador %d [%02X:%02X] | Progresso: %lu | Vel: %u/s | %s\n",
-            p.slotNumber,
-            p.mac[4], p.mac[5],
-            (unsigned long)p.progress,
-            p.clicksPerSecond,
-            statusStr
-        );
-    }
-
-    Serial.println("===============================\n");
-    lastPrint = now;
-}
-*/
-
 void printStructuredUI() {
     if (matchState == STATE_FINISHED) {
         return;
@@ -706,5 +653,4 @@ void loop() {
     updateMatchState();
     sendPlayerUpdate();
     printStructuredUI();
-    //printPlayers();
 }

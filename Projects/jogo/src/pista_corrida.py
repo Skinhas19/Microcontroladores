@@ -4,7 +4,7 @@ import time
 import pygame
 import serial
 
-PORT = "COM3"          # Altere para sua porta (ex: COM4 ou /dev/ttyUSB0)
+PORT = "/dev/ttyUSB0"          # Altere para sua porta (ex: COM4 ou /dev/ttyUSB0)
 BAUD = 115200
 DEFAULT_GOAL = 200
 
